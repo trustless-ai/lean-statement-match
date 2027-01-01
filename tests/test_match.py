@@ -127,10 +127,44 @@ class T(unittest.TestCase):
             p = subprocess.run([sys.executable, CONTROLS, CHAL, COMP, d], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.assertEqual(p.returncode, 0, p.stderr.decode())
             def scan(fn):
-                return Run(d, sol_lines=open(os.path.join(d, fn)).read().splitlines())
+                with open(os.path.join(d, fn)) as f: return Run(d, sol_lines=f.read().splitlines())
             self.assertOnly(scan("c1-missing.ndjson"), missing=["T1"], axioms=["sorryAx"])
             self.assertOnly(scan("c2-swapped.ndjson"), stmt=["T3"], axioms=["sorryAx"])
             self.assertOnly(scan("c3-closure.ndjson"), cl_diff=["Q"], axioms=["sorryAx"])
+
+    def test_truncated_input_is_an_error_not_a_difference(self):
+        s = base_solution(); s[-1] = s[-1][: len(s[-1]) // 2]          # last line cut in half
+        r = self.run_(sol_lines=s)
+        self.assertEqual(r.code, 2, r.stderr)
+        self.assertIsNone(r.rep)
+
+    def test_usage_error_exit_status(self):
+        p = subprocess.run([sys.executable, TOOL, CHAL], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(p.returncode, 2)
+
+    def controls_on(self, chal_lines):
+        d = tempfile.mkdtemp()
+        cp = os.path.join(d, "chal.ndjson")
+        with open(cp, "w") as f: f.write("\n".join(chal_lines) + "\n")
+        out = os.path.join(d, "out"); os.mkdir(out)
+        p = subprocess.run([sys.executable, CONTROLS, cp, COMP, out], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return d, cp, out, p
+
+    def test_make_controls_skips_targets_with_the_same_statement(self):
+        # T3 given T2's type: the first candidate pair (T2, T3) would be a no-op swap.
+        ch = edit(lines(), '"name":7,', '{"thm":{"all":[7],"levelParams":[],"name":7,"type":2,"value":0}}')
+        d, cp, out, p = self.controls_on(ch)
+        self.assertEqual(p.returncode, 0, p.stderr.decode())
+        with tempfile.TemporaryDirectory() as t:
+            with open(os.path.join(out, "c2-swapped.ndjson")) as f: r = Run(t, chal_lines=ch, sol_lines=f.read().splitlines())
+        self.assertEqual(len(r.rep["statement"]["different"]), 1, r.rep["statement"])
+
+    def test_make_controls_refuses_when_no_statements_differ(self):
+        ch = edit(lines(), '"name":3,', '{"thm":{"all":[3],"levelParams":[],"name":3,"type":3,"value":0}}')
+        ch = edit(ch, '"name":7,', '{"thm":{"all":[7],"levelParams":[],"name":7,"type":3,"value":0}}')
+        d, cp, out, p = self.controls_on(ch)
+        self.assertEqual(p.returncode, 2)
+        self.assertFalse(os.path.exists(os.path.join(out, "c2-swapped.ndjson")))
 
 if __name__ == "__main__":
     unittest.main()

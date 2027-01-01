@@ -6,7 +6,8 @@ same definitions, with only the permitted axioms?
 
 Both inputs are lean4export 3.x ndjson. comparator.json is the file `lake comparator` reads: it must have
 "theorem_names" and "permitted_axioms". SOLUTION may be "-" (stdin, e.g. from zstd -dc), so a very large
-export is streamed once and never stored. Exit status: 0 = SAME, 1 = DIFFERENCES, anything else = error.
+export is streamed once and never stored. Exit status: 0 = SAME, 1 = DIFFERENCES (a completed comparison
+that found differences), 2 = error (unreadable, malformed or truncated input, or output not written).
 
 Each expression, level and name gets a structural hash (blake2b-128) from its children's hashes.
 Binder names and binder info are left out, so two types that differ only in variable names count as
@@ -14,7 +15,8 @@ the same. A constant inside an expression is hashed by its full NAME. What that 
 checked separately, by comparing declarations:
 
   presence    every comparator theorem_name is a `thm` in the solution;
-  statement   its type hash in the solution equals its type hash in the challenge;
+  statement   its type hash in the solution equals its type hash in the challenge, and its ordered
+              universe parameters are the same (reordering them changes the statement);
   closure     every constant the challenge statements reach (through types, and definition and
               opaque values; theorems by type only) has the same declaration hash in both files.
               Since each declaration hash covers the names it refers to, equal hashes over the
@@ -23,7 +25,8 @@ checked separately, by comparing declarations:
               its theorems' closure, so this covers every axiom any of them uses).
 
 Nothing is executed and no kernel is involved: this checks WHICH statements an export contains,
-not whether their proofs are valid. That is the kernels' job. See SPEC.md for what is compared and
+not whether their proofs are valid. That is the kernels' job. Names are compared as Lean stores them,
+part by part: `NS.T` (two parts) and `«NS.T»` (one part containing a dot) are different names. See SPEC.md for what is compared and
 what is deliberately ignored.
 """
 import hashlib, json, sys
@@ -48,21 +51,24 @@ class Table:
 
 class Export:
     def __init__(self, keep_graph):
-        self.nm_pre, self.nm_comp = {0: None}, {0: ""}     # name id -> parent id, component
+        self.nm_pre, self.nm_comp, self.nm_kind = {0: None}, {0: ""}, {0: None}   # name id -> parent id, component, "s"/"n"
         self.names = Table(); self.names.put(0, H("anon"))
         self.lvls = Table(); self.lvls.put(0, H("zero"))
         self.exprs = Table()
         self.keep = keep_graph
         self.refs = {}            # (challenge only) expr id -> (child expr ids, const name ids)
-        self.decls = {}           # full name -> dict(kind, type, hash, deps)
+        self.decls = {}           # name key (tuple of (kind, component)) -> dict(kind, type, lp, hash, deps)
         self.meta = None
         self.lines = 0
 
-    def fullname(self, i):
+    def namekey(self, i):
         parts = []
         while i:
-            parts.append(self.nm_comp[i]); i = self.nm_pre[i]
-        return ".".join(reversed(parts))
+            parts.append((self.nm_kind[i], self.nm_comp[i])); i = self.nm_pre[i]
+        return tuple(reversed(parts))
+
+    def fullname(self, i):
+        return display(self.namekey(i))
 
     def lvl(self, o):
         if "succ" in o: return H("succ", self.lvls.get(o["succ"]))
@@ -93,14 +99,14 @@ class Export:
         else: raise ValueError("unknown expression %r" % o)
         return d, kids, consts
 
-    def add_decl(self, name_id, kind, type_id, dhash, deps):
-        self.decls[self.fullname(name_id)] = {"kind": kind, "type": self.exprs.get(type_id), "hash": dhash, "deps": deps}
+    def add_decl(self, name_id, kind, type_id, dhash, deps, lp=()):
+        self.decls[self.namekey(name_id)] = {"kind": kind, "type": self.exprs.get(type_id), "lp": tuple(lp), "hash": dhash, "deps": deps}
 
     def decl(self, kind, a):
         N, E = self.names.get, self.exprs.get
         lp = [N(x) for x in a.get("levelParams", [])]
         if kind == "thm":
-            self.add_decl(a["name"], kind, a["type"], H("thm", *lp, E(a["type"])), (a["type"],))
+            self.add_decl(a["name"], kind, a["type"], H("thm", *lp, E(a["type"])), (a["type"],), lp)
         elif kind in ("def", "opaque"):
             self.add_decl(a["name"], kind, a["type"], H(kind, *lp, E(a["type"]), E(a["value"])), (a["type"], a["value"]))
         elif kind == "axiom":
@@ -132,13 +138,52 @@ class Export:
                 i = o["in"]
                 if "str" in o: p, c = o["str"]["pre"], o["str"]["str"]
                 else: p, c = o["num"]["pre"], str(o["num"]["i"])
-                self.nm_pre[i], self.nm_comp[i] = p, c
+                self.nm_pre[i], self.nm_comp[i], self.nm_kind[i] = p, c, "s" if "str" in o else "n"
                 self.names.put(i, H("name", self.names.get(p), "s" if "str" in o else "n", c))
             elif "il" in o: self.lvls.put(o["il"], self.lvl(o))
             elif "meta" in o: self.meta = o["meta"]
             else:
                 (kind, a), = o.items(); self.decl(kind, a)
         return self
+
+def display(key):
+    """A name key as Lean would print it: parts joined by dots, «escaped» where a part needs it."""
+    out = []
+    for kind, c in key:
+        plain = kind == "n" or (c and not c.isdigit() and not any(ch in c for ch in ".«» \t\n"))
+        out.append(c if plain else "\u00ab" + c + "\u00bb")
+    return ".".join(out)
+
+def parse_name(s):
+    """A Lean name as written in comparator.json -> list of (part, escaped). «...» escapes a part."""
+    parts, cur, esc, i = [], "", False, 0
+    while i < len(s):
+        ch = s[i]
+        if ch == "\u00ab":
+            j = s.find("\u00bb", i + 1)
+            if j < 0: raise ValueError("unbalanced \u00ab in name %r" % s)
+            cur += s[i + 1:j]; esc = True; i = j + 1; continue
+        if ch == ".":
+            parts.append((cur, esc)); cur, esc = "", False
+        else: cur += ch
+        i += 1
+    parts.append((cur, esc))
+    if any(p == "" and not e for p, e in parts): raise ValueError("empty part in name %r" % s)
+    return parts
+
+def keys_for(s):
+    """Every name key a written name can denote. An unescaped all-digit part may be a number part."""
+    keys = [()]
+    for p, esc in parse_name(s):
+        opts = [("s", p)] + ([("n", p)] if (not esc and p.isdigit()) else [])
+        keys = [k + (o,) for k in keys for o in opts]
+    return keys
+
+def resolve(ex, s):
+    """(key, None) if exactly one declaration matches; (None, "missing") or (None, "ambiguous") otherwise."""
+    hits = [k for k in keys_for(s) if k in ex.decls]
+    if len(hits) == 1: return hits[0], None
+    return None, ("missing" if not hits else "ambiguous")
 
 def closure(ch, roots):
     """Constants the challenge statements reach. Theorems contribute only their type."""
@@ -152,7 +197,7 @@ def closure(ch, roots):
             if r:
                 stack.extend(r[0])
                 for n in r[1]:
-                    fn = ch.fullname(n)
+                    fn = ch.namekey(n)
                     if fn not in cnames: cnames.add(fn); todo.append(fn)
     walk(roots)
     while todo:
@@ -167,25 +212,32 @@ def main(chal, sol, comp, out):
     rep = {"challenge": {"meta": ch.meta, "lines": ch.lines, "decls": len(ch.decls)},
            "solution": {"meta": so.meta, "lines": so.lines, "decls": len(so.decls)},
            "targets": len(targets), "permitted_axioms": sorted(permitted)}
-    missing, not_thm, stmt_diff, chal_missing = [], [], [], []
-    roots = []
+    missing, not_thm, stmt_diff, chal_missing, ambiguous = [], [], [], [], []
+    roots, tkeys = [], set()
     for t in targets:
-        cd, sd = ch.decls.get(t), so.decls.get(t)
-        if cd is None: chal_missing.append(t); continue
-        roots.append(cd["deps"][0])
+        k, why = resolve(ch, t)
+        if k is None:
+            (ambiguous if why == "ambiguous" else chal_missing).append(t); continue
+        cd, sd = ch.decls[k], so.decls.get(k)     # the same structured name in both files
+        tkeys.add(k); roots.append(cd["deps"][0])
         if sd is None: missing.append(t)
         elif sd["kind"] != "thm": not_thm.append([t, sd["kind"]])
-        elif sd["type"] != cd["type"]: stmt_diff.append(t)
-    rep["presence"] = {"missing_in_solution": missing, "not_a_theorem": not_thm, "missing_in_challenge": chal_missing}
-    rep["statement"] = {"same": len(targets) - len(missing) - len(not_thm) - len(stmt_diff) - len(chal_missing), "different": stmt_diff}
-    tset = set(targets); cl = sorted(closure(ch, roots) - tset)
-    cmiss = [n for n in cl if n not in so.decls]
-    cdiff = [n for n in cl if n in so.decls and so.decls[n]["hash"] != ch.decls[n]["hash"]] if True else []
-    rep["closure"] = {"constants": len(cl), "same": len(cl) - len(cmiss) - len(cdiff),
+        elif sd["type"] != cd["type"] or sd["lp"] != cd["lp"]: stmt_diff.append(t)
+    rep["presence"] = {"missing_in_solution": missing, "not_a_theorem": not_thm, "missing_in_challenge": chal_missing,
+                       "ambiguous_in_challenge": ambiguous}
+    rep["statement"] = {"same": len(targets) - len(missing) - len(not_thm) - len(stmt_diff) - len(chal_missing) - len(ambiguous),
+                        "different": stmt_diff}
+    clk = sorted(closure(ch, roots) - tkeys, key=display)
+    cmiss = [display(n) for n in clk if n not in so.decls]
+    cdiff = [display(n) for n in clk if n in so.decls and so.decls[n]["hash"] != ch.decls[n]["hash"]]
+    rep["closure"] = {"constants": len(clk), "same": len(clk) - len(cmiss) - len(cdiff),
                       "missing_in_solution": cmiss, "different": cdiff}
-    ax = sorted(n for n, d in so.decls.items() if d["kind"] == "axiom")
-    rep["axioms"] = {"in_solution": ax, "not_permitted": [a for a in ax if a not in permitted]}
-    ok = not (missing or not_thm or stmt_diff or chal_missing or cmiss or cdiff or rep["axioms"]["not_permitted"])
+    pkeys = {k for p in permitted for k in keys_for(p)}
+    axk = sorted((n for n, d in so.decls.items() if d["kind"] == "axiom"), key=display)
+    ax = [display(n) for n in axk]
+    rep["axioms"] = {"in_solution": ax, "not_permitted": [display(n) for n in axk if n not in pkeys]}
+    cl = clk
+    ok = not (missing or not_thm or stmt_diff or chal_missing or ambiguous or cmiss or cdiff or rep["axioms"]["not_permitted"])
     rep["verdict"] = "SAME" if ok else "DIFFERENCES"
     json.dump(rep, open(out, "w"), indent=1, ensure_ascii=False)
     print("%s: %d targets; missing %d, not theorems %d, statements differ %d, not in challenge %d; closure %d constants, "
@@ -195,5 +247,9 @@ def main(chal, sol, comp, out):
     return 0 if ok else 1
 
 if __name__ == "__main__":
-    if len(sys.argv) != 5: sys.exit(__doc__)
-    sys.exit(main(*sys.argv[1:]))
+    if len(sys.argv) != 5:
+        print(__doc__, file=sys.stderr); sys.exit(2)
+    try:
+        sys.exit(main(*sys.argv[1:]))
+    except (OSError, ValueError, KeyError, TypeError) as e:     # json.JSONDecodeError is a ValueError
+        print("error: %s: %s" % (type(e).__name__, e), file=sys.stderr); sys.exit(2)
