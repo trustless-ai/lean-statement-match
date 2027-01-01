@@ -22,7 +22,8 @@ checked separately, by comparing declarations:
               Since each declaration hash covers the names it refers to, equal hashes over the
               whole closure mean the statements mean the same thing in both files;
   axioms      every `axiom` declaration in the solution is in permitted_axioms (an export is
-              its theorems' closure, so this covers every axiom any of them uses).
+              its theorems' closure, so this covers every axiom any of them uses), and where the
+              challenge declares the same axiom, the two declarations are the same.
 
 Nothing is executed and no kernel is involved: this checks WHICH statements an export contains,
 not whether their proofs are valid. That is the kernels' job. Names are compared as Lean stores them,
@@ -235,9 +236,12 @@ def main(chal, sol, comp, out):
     pkeys = {k for p in permitted for k in keys_for(p)}
     axk = sorted((n for n, d in so.decls.items() if d["kind"] == "axiom"), key=display)
     ax = [display(n) for n in axk]
-    rep["axioms"] = {"in_solution": ax, "not_permitted": [display(n) for n in axk if n not in pkeys]}
+    ax_diff = [display(n) for n in axk if n in ch.decls and ch.decls[n]["hash"] != so.decls[n]["hash"]]
+    ax_unc = [display(n) for n in axk if n not in ch.decls]
+    rep["axioms"] = {"in_solution": ax, "not_permitted": [display(n) for n in axk if n not in pkeys],
+                     "differs_from_challenge": ax_diff, "not_in_challenge": ax_unc}
     cl = clk
-    ok = not (missing or not_thm or stmt_diff or chal_missing or ambiguous or cmiss or cdiff or rep["axioms"]["not_permitted"])
+    ok = not (missing or not_thm or stmt_diff or chal_missing or ambiguous or cmiss or cdiff or rep["axioms"]["not_permitted"] or ax_diff)
     rep["verdict"] = "SAME" if ok else "DIFFERENCES"
     json.dump(rep, open(out, "w"), indent=1, ensure_ascii=False)
     print("%s: %d targets; missing %d, not theorems %d, statements differ %d, not in challenge %d; closure %d constants, "

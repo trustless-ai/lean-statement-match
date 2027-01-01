@@ -132,6 +132,13 @@ class T(unittest.TestCase):
             self.assertOnly(scan("c2-swapped.ndjson"), stmt=["T3"], axioms=["sorryAx"])
             self.assertOnly(scan("c3-closure.ndjson"), cl_diff=["Q"], axioms=["sorryAx"])
 
+    def test_permitted_axiom_with_a_different_type(self):
+        # propext keeps its permitted name but gets another type (the constant P, not Sort 0): a name-only check would pass it.
+        s = edit(base_solution(), '"name":5,', '{"axiom":{"isUnsafe":false,"levelParams":[],"name":5,"type":2}}')
+        r = self.run_(sol_lines=s)
+        self.assertEqual(r.rep["axioms"]["differs_from_challenge"], ["propext"])
+        self.assertEqual(r.rep["verdict"], "DIFFERENCES"); self.assertEqual(r.code, 1)
+
     def test_truncated_input_is_an_error_not_a_difference(self):
         s = base_solution(); s[-1] = s[-1][: len(s[-1]) // 2]          # last line cut in half
         r = self.run_(sol_lines=s)
