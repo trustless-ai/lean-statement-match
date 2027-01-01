@@ -68,6 +68,21 @@ class T(unittest.TestCase):
         self.assertEqual(r.rep["statement"]["same"], 3)
         self.assertEqual(r.rep["closure"]["constants"], 2)        # P and Q
 
+    def compare_exports(self, target, left, right):
+        def read_fixture(name):
+            with open(os.path.join(HERE, "fixtures", "lean436", name + ".ndjson"), encoding="utf-8") as f:
+                return f.read().splitlines()
+        return self.run_(chal_lines=read_fixture(left), sol_lines=read_fixture(right),
+                         comp={"theorem_names": [target], "permitted_axioms": []})
+
+    def test_escaped_dot_is_not_a_namespace(self):
+        self.assertOnly(self.compare_exports("NS.T", "Nested", "Nested"))
+        self.assertOnly(self.compare_exports("NS.T", "Nested", "Dotted"), missing=["NS.T"])
+
+    def test_target_universe_parameter_order(self):
+        self.assertOnly(self.compare_exports("index", "LevelUV", "LevelUV"))
+        self.assertOnly(self.compare_exports("index", "LevelUV", "LevelVU"), stmt=["index"])
+
     def test_same_from_stdin(self):
         self.assertOnly(self.run_(stdin=True))
 
