@@ -164,7 +164,20 @@ class T(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr.decode())
         with tempfile.TemporaryDirectory() as t:
             with open(os.path.join(out, "c2-swapped.ndjson")) as f: r = Run(t, chal_lines=ch, sol_lines=f.read().splitlines())
-        self.assertEqual(len(r.rep["statement"]["different"]), 1, r.rep["statement"])
+        self.assertEqual(r.rep["statement"]["different"], ["T2"], r.rep["statement"])   # (T2, T3) now share a statement, so c2 falls back to (T1, T2)
+
+    def test_make_controls_c2_changes_universe_order_too(self):
+        # Pavlo's case (review of cb9af73): T2 and T3 have the same type and differ only in the order of their
+        # universe parameters, so c2 picks them; it must copy the parameter order as well as the type, or the
+        # "swapped" control is identical to the challenge and the scanner rightly says SAME.
+        ch = edit(lines(), '"name":3,', '{"thm":{"all":[3],"levelParams":[4,9],"name":3,"type":2,"value":0}}')
+        ch = edit(ch, '"name":7,', '{"thm":{"all":[7],"levelParams":[9,4],"name":7,"type":2,"value":0}}')
+        d, cp, out, p = self.controls_on(ch)
+        self.assertEqual(p.returncode, 0, p.stderr.decode())
+        with tempfile.TemporaryDirectory() as t:
+            with open(os.path.join(out, "c2-swapped.ndjson")) as f: r = Run(t, chal_lines=ch, sol_lines=f.read().splitlines())
+        self.assertEqual(r.rep["statement"]["different"], ["T3"], r.rep["statement"])
+        self.assertEqual(r.rep["verdict"], "DIFFERENCES")
 
     def test_make_controls_refuses_when_no_statements_differ(self):
         ch = edit(lines(), '"name":3,', '{"thm":{"all":[3],"levelParams":[],"name":3,"type":3,"value":0}}')

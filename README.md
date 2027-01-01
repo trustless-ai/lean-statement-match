@@ -31,7 +31,7 @@ python3 lean_statement_match.py Challenge.ndjson controls/c2-swapped.ndjson comp
 python3 lean_statement_match.py Challenge.ndjson controls/c3-closure.ndjson comparator.json c3.json  # 1 definition differs
 ```
 
-`python3 -m unittest discover -s tests` runs 20 small cases. Each changes one thing and checks that the report names exactly that change, or that it reports `SAME` where the change is one the tool ignores on purpose (binder names and binder info). Two of them use real Lean 4.36.0 exports (`tests/fixtures/lean436/`): a name containing a dot versus a namespace path, and reordered universe parameters. Both were found in review by Pavlo Tvardovskyi, who also wrote those tests. `make_controls.py` refuses (exit 2) rather than write a control that changes nothing.
+`python3 -m unittest discover -s tests` runs 21 small cases. Each changes one thing and checks that the report names exactly that change, or that it reports `SAME` where the change is one the tool ignores on purpose (binder names and binder info). Two of them use real Lean 4.36.0 exports (`tests/fixtures/lean436/`): a name containing a dot versus a namespace path, and reordered universe parameters. Both were found in review by Pavlo Tvardovskyi, who also wrote those tests. `make_controls.py` refuses (exit 2) rather than write a control that changes nothing.
 
 ## First use: gln
 On 31 Dec 2026 version 0.1 of this code, then named `gln_statement_scan.py`, checked the published gln export (constantterm/gln; `comparator.json` at `9924a353`).

@@ -9,7 +9,8 @@ Needs at least three target theorems and one definition that the statements use.
 
 Writes, each with a line saying what was changed (OUTDIR/doctored.txt):
   c1-missing.ndjson     the declaration line of one target theorem removed       -> missing 1
-  c2-swapped.ndjson     a later target theorem given an earlier one's type        -> statements differ 1
+  c2-swapped.ndjson     a later target theorem given an earlier one's statement   -> statements differ 1
+                        (its type and its ordered universe parameters)
                         (the two targets are chosen so that their statements differ; if no two
                         targets differ, this script stops with exit status 2 instead of writing a
                         control that changes nothing)
@@ -70,12 +71,13 @@ i, k, a = decl_idx[pick_missing]; write("c1-missing.ndjson", {i: None})
 ia, ka, aa = decl_idx[sw_a]; ib, kb, ab = decl_idx[sw_b]
 if ia > ib: (ia, ka, aa, sw_a), (ib, kb, ab, sw_b) = (ib, kb, ab, sw_b), (ia, ka, aa, sw_a)
 nb = dict(ab); nb["type"] = aa["type"]          # the later theorem gets the earlier one's statement, which is
-write("c2-swapped.ndjson", {ib: json.dumps({kb: nb}) + "\n"})   # already defined above it in the file
+nb["levelParams"] = aa.get("levelParams", [])    # already defined above it in the file. A statement is the type
+write("c2-swapped.ndjson", {ib: json.dumps({kb: nb}) + "\n"})   # and the ordered universe parameters: copy both
 i, k, a = decl_idx[pick_def]; na = dict(a)
 na["value"] = a["type"]   # its own type: an expression already defined above this line, unlike another definition's value
 write("c3-closure.ndjson", {i: json.dumps({k: na}) + "\n"})
 with open(os.path.join(out, "doctored.txt"), "w") as f:
     f.write("c1-missing: removed the declaration of %s\n" % display(pick_missing))
-    f.write("c2-swapped: gave %s the type of %s (declared earlier in the file)\n" % (display(sw_b), display(sw_a)))
+    f.write("c2-swapped: gave %s the statement (type and universe parameters) of %s (declared earlier in the file)\n" % (display(sw_b), display(sw_a)))
     f.write("c3-closure: replaced the value of %s (a definition the statements use; %d such definitions) with its own type\n" % (display(pick_def), len(defs)))
 print(open(os.path.join(out, "doctored.txt")).read(), end="")
